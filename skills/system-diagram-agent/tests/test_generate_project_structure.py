@@ -395,6 +395,15 @@ class GenerateProjectStructureTests(unittest.TestCase):
                 self.assertEqual(list(self.root.iterdir()), [self.root / f"d.{link}"])
                 (self.root / f"d.{link}").unlink()
 
+    def test_output_that_is_not_a_regular_file_is_refused(self) -> None:
+        self.reset_root()
+        fifo = self.root / "d.md"
+        os.mkfifo(fifo)
+
+        with self.assertRaisesRegex(RuntimeError, "not a regular file"):
+            MODULE.refuse_links([fifo])
+        MODULE.refuse_links([self.root, self.root / "nothing"])
+
     def test_icon_cache_that_is_a_link_is_rejected(self) -> None:
         victim = self.make_victim()
         (self.root / ".structure-icons").symlink_to(victim.parent)

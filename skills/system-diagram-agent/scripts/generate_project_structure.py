@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Iterable, NamedTuple, Optional
+from typing import Callable, Iterable, NamedTuple, Optional
 
 DEFAULT_EXCLUDES = (
     ".git",
@@ -303,12 +303,18 @@ def display_text(text: str) -> str:
 
 
 def refuse_links(paths: Iterable[Path]) -> None:
-    """Raise if a file about to be written or deleted is a symbolic link."""
+    """Raise for a link, or for something like a FIFO, where a file is written."""
     for path in paths:
         if path.is_symlink():
             raise RuntimeError(
                 f"{display_text(str(path))} is a symbolic link; remove it or choose "
                 "another path."
+            )
+        # Opening a FIFO to write it would wait forever.
+        if path.exists() and not (path.is_file() or path.is_dir()):
+            raise RuntimeError(
+                f"{display_text(str(path))} is not a regular file; remove it or "
+                "choose another path."
             )
 
 
@@ -327,8 +333,12 @@ def collect_rows(
     max_depth: Optional[int],
     max_nodes: int,
     include_dirs: Iterable[str] = (),
+    tick: Callable[[], None] = lambda: None,
 ) -> tuple[list[Row], int]:
-    """Return the drawn rows in preorder and the number of files found."""
+    """Return the drawn rows in preorder and the number of files found.
+
+    tick is called for every entry listed; it can raise to stop the walk.
+    """
     rows: list[Row] = []
     file_count = 0
 
@@ -343,7 +353,7 @@ def collect_rows(
         rows.append(Row(depth, name, True, directory, parent))
         try:
             entries = sorted(
-                directory.iterdir(),
+                (tick() or entry for entry in directory.iterdir()),
                 key=lambda item: (not item.is_dir(), item.name.lower()),
             )
         except PermissionError:

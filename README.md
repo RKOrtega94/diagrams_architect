@@ -13,6 +13,7 @@ Portable skill for configuring coding agents and technical assistants that can a
 - `skills/system-diagram-agent/scripts/build_graph.py`: creates a graph of Java or Kotlin code and draws the dependencies between modules.
 - `skills/system-diagram-agent/scripts/generate_package_diagram.py`: draws the dependencies between the packages of that graph.
 - `skills/system-diagram-agent/scripts/generate_class_diagram.py`: draws the classes of packages or classes of that graph.
+- `skills/system-diagram-agent/scripts/refresh_diagrams.py`: refreshes the saved diagrams and the code graph when their sources change; see [keeping diagrams updated](#keeping-diagrams-updated).
 - `skills/system-diagram-agent/assets/graph-rules/`: jQAssistant rules that complete the graph.
 - `skills/system-diagram-agent/assets/icons/`: official color icons of the VS Code Modern theme.
 - `skills/system-diagram-agent/tests/`: tests of the scripts and snapshots of the structure generator.
@@ -47,6 +48,7 @@ Portable skill for configuring coding agents and technical assistants that can a
 - `skills/system-diagram-agent/references/mind-maps.md`: when to use a mind map, how to build it and its limits.
 - `skills/system-diagram-agent/references/wireframes.md`: elements, states, construction from the code and review of wireframes.
 - `skills/system-diagram-agent/references/code-graph.md`: how to build and query the code graph, and its limits.
+- `skills/system-diagram-agent/references/keeping-diagrams-updated.md`: the refresh of saved diagrams, the Claude Code hook and the Engram note.
 
 ## Installation
 
@@ -56,6 +58,8 @@ Install with the [`skills`](https://www.npmjs.com/package/skills) command line, 
 npx skills add RKOrtega94/diagrams_architect --skill system-diagram-agent
 ```
 
+The installer asks nothing about the diagrams: the agent does, on [first use](#project-configuration).
+
 A clone of this repository also works as the source:
 
 ```bash
@@ -64,6 +68,7 @@ npx skills add /path/to/diagrams_architect --skill system-diagram-agent
 
 - `-g` installs for the user instead of the project.
 - `-a` chooses the agents, for example `-a claude-code -a codex`. For Cursor, `skills` puts the skill in `.agents/skills`, according to the documentation of `skills`; the documentation of Cursor was not checked, so it is not in the table below.
+- With a single agent, such as `-a claude-code`, `skills` 1.12.2 copies the files directly to its folder, here `.claude/skills`, and creates no `.agents/`.
 - `--copy` copies the files where symbolic links are not available.
 - `npx skills update` updates an installation made from a Git repository. It skips one made from a local path: run `add` again.
 - A private Git repository works with your configured Git authentication.
@@ -94,7 +99,7 @@ python -m pip install -r skills/system-diagram-agent/requirements.txt
 - Optional, for `svg`, `png` and `pdf` of the context diagram: Graphviz `dot` in `PATH`, and no Python package.
 - For the code graph only: Java 17 or later and [jQAssistant](https://jqassistant.org).
 
-The default format of every script is `all`, which fails in `generate_project_structure.py` without CairoSVG and in `generate_context_diagram.py` without Graphviz: without them, pass `--format md` or `--format mmd`.
+The default format of every diagram script is `all`, which fails in `generate_project_structure.py` without CairoSVG and in `generate_context_diagram.py` without Graphviz: without them, pass `--format md` or `--format mmd`.
 
 The following commands are run from the folder that contains `skills/`. If you copied the skill somewhere else, adjust the script path.
 
@@ -154,15 +159,15 @@ Draw the wireframe of the orders screen from its code, with its empty and error 
 
 ### Project configuration
 
-A project can keep its preferences in `.system-diagram-agent.json` in its root. You can create the file when you install the skill. All keys are optional:
+A project keeps its preferences in `.system-diagram-agent.json` in its root. The first time, the agent asks for the language, the output folder and the formats, and writes the file. In Claude Code it also asks whether to [keep the diagrams updated](#keeping-diagrams-updated). To change them, ask "Configure the diagrams of this project" or edit the file. You can also create it yourself when you install the skill. All keys are optional:
 
 ```json
 {"lang": "en", "format": "mmd", "output_dir": "docs/diagrams"}
 ```
 
-Diagrams are in English, unless `lang` or the language of the user or of the project says otherwise.
+`format` can also be a list, such as `"format": ["md", "svg"]`. Diagrams are in English, unless `lang` or the language of the user or of the project says otherwise.
 
-The agent applies the file; the scripts do not read it, so a direct run needs `--lang`, `--format` and `--output`. The values and their limits are in "Project configuration" of `skills/system-diagram-agent/SKILL.md`. The configuration file was tested with Claude Code only.
+The agent applies the file; the diagram scripts do not read it (only `refresh_diagrams.py` does), so a direct run needs `--lang`, `--format` and `--output`. The values and their limits are in "Project configuration" of `skills/system-diagram-agent/SKILL.md`. The configuration file was tested with Claude Code only.
 
 ### Structure diagram
 
@@ -346,6 +351,16 @@ python skills/system-diagram-agent/scripts/generate_class_diagram.py \
 ```
 
 A relative `--output` path is resolved against the current directory. Options and limits are in `skills/system-diagram-agent/references/class-diagrams.md`.
+
+### Keeping diagrams updated
+
+In Claude Code, the agent can register a `Stop` hook that runs `refresh_diagrams.py` in the background at the end of each task. It is off unless you accept it, and it is added to `.claude/settings.local.json`.
+
+- The structure diagram and the ERD are drawn again when their sources change; context, model and Compose diagrams only when their JSON changes; package and class diagrams when the code graph is built again.
+- Handwritten diagrams are only marked as outdated; the agent redraws them when you ask.
+- With your yes, the state of the diagrams is kept in one [Engram](https://github.com/Gentleman-Programming/engram) note.
+
+Its records live in your user cache, never in the project. Other agents have no hook: ask them to update the diagrams. It was tested on Linux with Claude Code only. Commands, limits and how to turn it off are in `skills/system-diagram-agent/references/keeping-diagrams-updated.md`.
 
 ### Language
 
