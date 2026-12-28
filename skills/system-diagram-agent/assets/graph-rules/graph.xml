@@ -1,0 +1,277 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Links that jQAssistant does not create, and the CSV reports that build_graph.py reads. -->
+<jqassistant-rules xmlns="http://schema.jqassistant.org/rule/v2.7"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://schema.jqassistant.org/rule/v2.7 https://jqassistant.github.io/jqassistant/current/schema/jqassistant-rule-v2.7.xsd">
+
+  <concept id="graph:Route">
+    <requiresConcept refId="java-classpath:Resolve"/>
+    <description>Labels Spring MVC handler methods as Route, with "httpMethod" and "path".</description>
+    <cypher><![CDATA[
+      MATCH (:Artifact)-[:CONTAINS]->(type:Java:Type)-[:DECLARES]->(method:Method)
+            -[:ANNOTATED_BY]->(mapping)-[:OF_TYPE]->(annotation:Type)
+      WHERE annotation.fqn IN [
+        name IN ['Get', 'Post', 'Put', 'Delete', 'Patch', 'Request'] |
+        'org.springframework.web.bind.annotation.' + name + 'Mapping']
+        // Feign clients reuse these annotations for outgoing calls.
+        AND NOT EXISTS {
+          (type)-[:ANNOTATED_BY]->()-[:OF_TYPE]->
+          (:Type {fqn: 'org.springframework.cloud.openfeign.FeignClient'})
+        }
+      OPTIONAL MATCH (type)-[:ANNOTATED_BY]->(base)-[:OF_TYPE]->
+            (:Type {fqn: 'org.springframework.web.bind.annotation.RequestMapping'})
+      OPTIONAL MATCH (base)-[:HAS]->(baseValue)-[:CONTAINS]->(prefix)
+        WHERE baseValue.name IN ['value', 'path']
+      OPTIONAL MATCH (mapping)-[:HAS]->(value)-[:CONTAINS]->(suffix)
+        WHERE value.name IN ['value', 'path']
+      OPTIONAL MATCH (mapping)-[:HAS]->({name: 'method'})-[:CONTAINS]->()-[:IS]->(verb:Field)
+      WITH method, annotation, min(prefix.value) AS prefix, min(suffix.value) AS suffix, min(split(verb.signature, ' ')[1]) AS verb
+      SET method:Route,
+          method.httpMethod = CASE annotation.name
+            WHEN 'RequestMapping' THEN coalesce(verb, 'ANY')
+            ELSE toUpper(replace(annotation.name, 'Mapping', '')) END,
+          method.path = coalesce(prefix, '') + coalesce(suffix, '')
+      RETURN count(DISTINCT method) AS Routes
+    ]]></cypher>
+  </concept>
+
+  <concept id="graph:ScheduledTask">
+    <requiresConcept refId="java-classpath:Resolve"/>
+    <description>Labels Spring scheduled methods as ScheduledTask.</description>
+    <cypher><![CDATA[
+      MATCH (:Artifact)-[:CONTAINS]->(:Java:Type)-[:DECLARES]->(method:Method)
+            -[:ANNOTATED_BY]->()-[:OF_TYPE]->
+            (:Type {fqn: 'org.springframework.scheduling.annotation.Scheduled'})
+      SET method:ScheduledTask
+      RETURN count(DISTINCT method) AS Tasks
+    ]]></cypher>
+  </concept>
+
+  <concept id="graph:Table">
+    <requiresConcept refId="java-classpath:Resolve"/>
+    <description>Labels JPA and Room entities as Table, with "table" when it is declared.</description>
+    <cypher><![CDATA[
+      MATCH (:Artifact)-[:CONTAINS]->(entity:Java:Type)-[:ANNOTATED_BY]->(mark)-[:OF_TYPE]->(annotation:Type)
+      WHERE annotation.fqn IN ['jakarta.persistence.Entity', 'javax.persistence.Entity',
+                               'androidx.room.Entity', 'androidx.room3.Entity']
+      OPTIONAL MATCH (mark)-[:HAS]->(roomName {name: 'tableName'})
+      OPTIONAL MATCH (entity)-[:ANNOTATED_BY]->(table)-[:OF_TYPE]->(tableType:Type)
+        WHERE tableType.fqn IN ['jakarta.persistence.Table', 'javax.persistence.Table']
+      OPTIONAL MATCH (table)-[:HAS]->(jpaName {name: 'name'})
+      WITH entity, min(coalesce(jpaName.value, roomName.value)) AS name
+      SET entity:Table, entity.table = coalesce(name, entity.name)
+      RETURN count(DISTINCT entity) AS Tables
+    ]]></cypher>
+  </concept>
+
+  <concept id="graph:Repository">
+    <requiresConcept refId="graph:Table"/>
+    <description>Links Spring Data repositories and Room DAOs to their tables with STORES_IN.</description>
+    <cypher><![CDATA[
+      MATCH (:Artifact)-[:CONTAINS]->(repository:Java:Type:Interface)
+      CALL {
+        WITH repository
+        // In bytecode an interface "implements" the generic interface it extends.
+        MATCH (repository)-[:IMPLEMENTS_GENERIC|EXTENDS_GENERIC]->()
+              -[:HAS_ACTUAL_TYPE_ARGUMENT]->()-[:OF_RAW_TYPE]->(entity:Table)
+        RETURN entity
+        UNION
+        WITH repository
+        MATCH (repository)-[:ANNOTATED_BY]->()-[:OF_TYPE]->(dao:Type), (repository)-[:DEPENDS_ON]->(entity:Table)
+        WHERE dao.fqn IN ['androidx.room.Dao', 'androidx.room3.Dao']
+        RETURN entity
+      }
+      MERGE (repository)-[:STORES_IN]->(entity)
+      RETURN count(DISTINCT repository) AS Repositories
+    ]]></cypher>
+  </concept>
+
+  <concept id="graph:Continuation">
+    <requiresConcept refId="java-classpath:Resolve"/>
+    <description>Links a method to the body of the Kotlin lambda or coroutine it creates with CONTINUES_IN.</description>
+    <cypher><![CDATA[
+      MATCH (:Artifact)-[:CONTAINS]->(type:Java:Type)-[:DECLARES]->(body:Method)
+      WHERE type.fqn CONTAINS '$' AND body.name IN ['invokeSuspend', 'invoke', 'emit']
+      MATCH (type)-[:DECLARES]->(:Constructor)<-[:INVOKES]-(method:Method)<-[:DECLARES]-(owner:Type)
+      WHERE owner <> type
+      MERGE (method)-[:CONTINUES_IN]->(body)
+      RETURN count(DISTINCT body) AS Bodies
+    ]]></cypher>
+  </concept>
+
+  <concept id="graph:Event">
+    <requiresConcept refId="java-classpath:Resolve"/>
+    <description>Links Spring event publishers to listeners with NOTIFIES. Inferred: the publisher creates the event type that the listener receives.</description>
+    <cypher><![CDATA[
+      MATCH (listener:Method)-[:ANNOTATED_BY]->()-[:OF_TYPE]->(annotation:Type)
+      WHERE annotation.fqn IN ['org.springframework.context.event.EventListener',
+                               'org.springframework.transaction.event.TransactionalEventListener']
+      MATCH (listener)-[:HAS]->(:Parameter)-[:OF_TYPE]->(event:Type)
+      MATCH (event)-[:DECLARES]->(:Constructor)<-[:INVOKES]-(publisher:Method)-[:INVOKES]->(publish:Method)
+      // Methods of unscanned libraries have a signature but no name.
+      WHERE publish.signature CONTAINS ' publishEvent('
+      MERGE (publisher)-[notifies:NOTIFIES]->(listener)
+      SET notifies.status = 'inferred', notifies.event = event.fqn
+      RETURN count(DISTINCT notifies) AS Links
+    ]]></cypher>
+  </concept>
+
+  <concept id="graph:ExternalSystem">
+    <requiresConcept refId="java-classpath:Resolve"/>
+    <description>Links methods to the external systems whose client library they call with CONNECTS_TO.</description>
+    <cypher><![CDATA[
+      UNWIND [
+        ['HTTP', 'org.springframework.web.client.'], ['HTTP', 'org.springframework.web.reactive.function.client.'],
+        ['HTTP', 'java.net.http.'], ['HTTP', 'okhttp3.'], ['HTTP', 'io.ktor.client.'],
+        ['gRPC', 'io.grpc.'], ['S3', 'software.amazon.awssdk.services.s3.'],
+        ['Vault', 'org.springframework.vault.'], ['Keycloak', 'org.keycloak.admin.client.'],
+        ['SMTP', 'org.springframework.mail.'], ['SMTP', 'jakarta.mail.'],
+        ['Kafka', 'org.springframework.kafka.'], ['Kafka', 'org.apache.kafka.clients.'],
+        ['RabbitMQ', 'org.springframework.amqp.'], ['Redis', 'org.springframework.data.redis.'],
+        ['SQL', 'org.springframework.jdbc.core.'],
+        ['Firebase', 'com.google.firebase.'], ['Firebase', 'dev.gitlive.firebase.']
+      ] AS rule
+      MATCH (client:Java:Type)-[:DECLARES]->(called:Method)
+      WHERE client.fqn STARTS WITH rule[1]
+        // Reading an error does not connect to anything.
+        AND NOT client.name ENDS WITH 'Exception' AND client.fqn <> 'io.grpc.Status'
+      MATCH (method:Method)-[call:INVOKES]->(called)
+      WITH rule[0] AS name, method, min(call.lineNumber) AS line, min(client.fqn) AS client
+      MERGE (system:ExternalSystem {name: name})
+      MERGE (method)-[connects:CONNECTS_TO]->(system)
+      SET connects.lineNumber = line, connects.client = client
+      RETURN count(connects) AS Links
+    ]]></cypher>
+  </concept>
+
+  <concept id="graph:Modules">
+    <requiresConcept refId="graph:Route"/>
+    <requiresConcept refId="graph:ScheduledTask"/>
+    <requiresConcept refId="graph:Table"/>
+    <description>Size of every scanned class directory.</description>
+    <cypher><![CDATA[
+      MATCH (artifact:Artifact)-[:CONTAINS]->(type:Java:Type)
+      OPTIONAL MATCH (type)-[:DECLARES]->(method:Method)
+        WHERE method:Route OR method:ScheduledTask
+      WITH artifact, type, sum(CASE WHEN method:Route THEN 1 ELSE 0 END) AS routes,
+           sum(CASE WHEN method:ScheduledTask THEN 1 ELSE 0 END) AS tasks
+      RETURN artifact.fileName AS Artifact, count(DISTINCT split(type.fqn, '$')[0]) AS Classes, sum(routes) AS Routes,
+             sum(CASE WHEN type:Table THEN 1 ELSE 0 END) AS Tables, sum(tasks) AS Tasks
+      ORDER BY Artifact
+    ]]></cypher>
+    <report type="csv"/>
+  </concept>
+
+  <concept id="graph:ModuleDependencies">
+    <requiresConcept refId="java-classpath:Resolve"/>
+    <description>Class dependencies between scanned directories, with an example.</description>
+    <cypher><![CDATA[
+      MATCH (source:Artifact)-[:CONTAINS]->(from:Java:Type)-[:DEPENDS_ON]->(to:Java:Type)<-[:CONTAINS]-(target:Artifact)
+      WHERE source <> target
+      // Nested and generated classes count as their outer class.
+      WITH DISTINCT source, target, split(from.fqn, '$')[0] AS user, split(to.fqn, '$')[0] AS used ORDER BY user, used
+      RETURN source.fileName AS Source, target.fileName AS Target, count(*) AS Dependencies,
+             head(collect(user + ' -> ' + used)) AS Example
+      ORDER BY Source, Target
+    ]]></cypher>
+    <report type="csv"/>
+  </concept>
+
+  <concept id="graph:ModuleSystems">
+    <requiresConcept refId="graph:ExternalSystem"/>
+    <description>External systems used by each scanned directory, with an example.</description>
+    <cypher><![CDATA[
+      MATCH (artifact:Artifact)-[:CONTAINS]->(type:Java:Type)-[:DECLARES]->(:Method)-[connects:CONNECTS_TO]->(system:ExternalSystem)
+      WITH artifact, system, type, connects ORDER BY type.fqn, connects.lineNumber
+      RETURN artifact.fileName AS Artifact, system.name AS System, count(*) AS Methods,
+             head(collect(type.fqn + ':' + coalesce(toString(connects.lineNumber), '?'))) AS Example
+      ORDER BY Artifact, System
+    ]]></cypher>
+    <report type="csv"/>
+  </concept>
+
+  <concept id="graph:Types">
+    <requiresConcept refId="java-classpath:Resolve"/>
+    <description>Every scanned type, with its kind.</description>
+    <cypher><![CDATA[
+      MATCH (:Artifact)-[:CONTAINS]->(type:Java:Type)
+      WHERE type.synthetic IS NULL
+      RETURN DISTINCT type.fqn AS Type,
+             CASE WHEN type:Annotation THEN 'annotation' WHEN type:Interface THEN 'interface'
+                  WHEN type:Enum THEN 'enum' WHEN type:Record THEN 'record' ELSE 'class' END AS Kind,
+             coalesce(type.abstract, false) AS Abstract
+      ORDER BY Type
+    ]]></cypher>
+    <report type="csv"/>
+  </concept>
+
+  <concept id="graph:Members">
+    <requiresConcept refId="java-classpath:Resolve"/>
+    <description>Fields and methods of every scanned type, without the ones the compiler adds.</description>
+    <cypher><![CDATA[
+      MATCH (:Artifact)-[:CONTAINS]->(type:Java:Type)-[:DECLARES]->(member:Member)
+      WHERE type.synthetic IS NULL AND member.synthetic IS NULL AND member.name IS NOT NULL
+        AND NOT member.name STARTS WITH 'lambda$' AND member.name <> '<clinit>'
+      RETURN type.fqn AS Type,
+             CASE WHEN member:Field THEN 'field' WHEN member:Constructor THEN 'constructor' ELSE 'method' END AS Kind,
+             member.name AS Name, member.signature AS Signature, member.visibility AS Visibility,
+             coalesce(member.static, false) AS Static, coalesce(member.abstract, false) AS Abstract,
+             coalesce(member.firstLineNumber, 0) AS Line
+      ORDER BY Type, Kind, Line, Signature
+    ]]></cypher>
+    <report type="csv"/>
+  </concept>
+
+  <concept id="graph:TypeLinks">
+    <requiresConcept refId="java-classpath:Resolve"/>
+    <description>Links between scanned types: inheritance, fields and other dependencies.</description>
+    <cypher><![CDATA[
+      MATCH (:Artifact)-[:CONTAINS]->(type:Java:Type)
+      WHERE type.synthetic IS NULL
+      CALL {
+        WITH type
+        MATCH (type)-[:EXTENDS]->(other:Type)
+        RETURN other, 'extends' AS kind, '' AS name, '' AS container
+        UNION
+        WITH type
+        MATCH (type)-[:IMPLEMENTS]->(other:Type)
+        RETURN other, 'implements' AS kind, '' AS name, '' AS container
+        UNION
+        WITH type
+        MATCH (type)-[:DECLARES]->(field:Field)-[:OF_TYPE]->(other:Type)
+        WHERE field.synthetic IS NULL
+        RETURN other, 'field' AS kind, field.name AS name, '' AS container
+        UNION
+        WITH type
+        MATCH (type)-[:DECLARES]->(field:Field)-[:OF_GENERIC_TYPE]->(generic:ParameterizedType)
+              -[:HAS_ACTUAL_TYPE_ARGUMENT]->()-[:OF_RAW_TYPE]->(other:Type),
+              (generic)-[:OF_RAW_TYPE]->(raw:Type)
+        WHERE field.synthetic IS NULL
+        RETURN other, 'argument' AS kind, field.name AS name, raw.fqn AS container
+        UNION
+        WITH type
+        MATCH (type)-[:DEPENDS_ON]->(other:Type)
+        RETURN other, 'depends' AS kind, '' AS name, '' AS container
+      }
+      WITH type, other, kind, name, container
+      // A separate condition: one pattern never reuses the CONTAINS link of a type.
+      WHERE other <> type AND (other)<-[:CONTAINS]-(:Artifact)
+      RETURN DISTINCT type.fqn AS Source, kind AS Kind, name AS Name, other.fqn AS Target, container AS Container
+      ORDER BY Source, Kind, Name, Target
+    ]]></cypher>
+    <report type="csv"/>
+  </concept>
+
+  <group id="graph:Default">
+    <includeConcept refId="java:VirtualInvokes"/>
+    <includeConcept refId="graph:Repository"/>
+    <includeConcept refId="graph:Continuation"/>
+    <includeConcept refId="graph:Event"/>
+    <includeConcept refId="graph:Modules"/>
+    <includeConcept refId="graph:ModuleDependencies"/>
+    <includeConcept refId="graph:ModuleSystems"/>
+    <includeConcept refId="graph:Types"/>
+    <includeConcept refId="graph:Members"/>
+    <includeConcept refId="graph:TypeLinks"/>
+  </group>
+</jqassistant-rules>

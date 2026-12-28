@@ -1,0 +1,15 @@
+{
+  "name": "project-structure",
+  "rows": [
+    "src",
+    "Main.java",
+    "application.properties",
+    "README.md"
+  ],
+  "required_svg_markers": [
+    "<path d=",
+    "<defs>",
+    "<use xlink:href=\"#icon-java\"",
+    "data:image/png;base64,"
+  ]
+}
